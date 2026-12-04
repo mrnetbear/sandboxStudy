@@ -16,6 +16,7 @@ add_executable(rootVis
     rootcontrol.cpp
     rootcontrol.h
     digitizerprotocol.h
+    visconfig.h
     waveformserver.cpp
     waveformserver.h
 )

@@ -4,11 +4,16 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QThread>
+#include <algorithm>
 #include <cstring>
 
 DigitizerOperation::DigitizerOperation(QObject *parent)
     : QObject(parent)
 {
+    trigThresholds.fill(ZERO_TRESHOLD_STATE);
+    offsets.fill(ZERO_DC_OFFSET);
+    gateWidths.fill(50);
+    gatePositions.fill(50);
 }
 
 DigitizerOperation::~DigitizerOperation()
@@ -39,11 +44,23 @@ bool DigitizerOperation::isConfigured() const { return isConfiguredFlag; }
 bool DigitizerOperation::getAcquiringStatus() const { return isAcquiring.load(); }
 uint32_t DigitizerOperation::getRecLength() const { return recLength; }
 uint32_t DigitizerOperation::getChMask() const { return chMask; }
-uint32_t DigitizerOperation::getTrigThreshold() const { return trigThreshold; }
+uint32_t DigitizerOperation::getTrigThreshold(uint8_t channel) const
+{
+    return channel < NUM_CHANNELS ? trigThresholds[channel] : 0;
+}
 uint16_t DigitizerOperation::getPostTrigSize() const { return postTrigSize; }
-uint16_t DigitizerOperation::getGatePosition() const { return gatePosition; }
-uint16_t DigitizerOperation::getGateWidth() const { return gateWidth; }
-uint32_t DigitizerOperation::getOffset() const { return offset; }
+uint16_t DigitizerOperation::getGatePosition(uint8_t channel) const
+{
+    return channel < NUM_CHANNELS ? gatePositions[channel] : 0;
+}
+uint16_t DigitizerOperation::getGateWidth(uint8_t channel) const
+{
+    return channel < NUM_CHANNELS ? gateWidths[channel] : 0;
+}
+uint32_t DigitizerOperation::getOffset(uint8_t channel) const
+{
+    return channel < NUM_CHANNELS ? offsets[channel] : 0;
+}
 uint16_t DigitizerOperation::getTrigChMask() const { return trigChMask; }
 
 uint8_t DigitizerOperation::getSelectedEditChannel() const { return selectedEditChannel; }
@@ -84,8 +101,12 @@ bool DigitizerOperation::setChMask(uint32_t value)
     return true;
 }
 
-bool DigitizerOperation::setTrigThreshold(uint32_t value)
+bool DigitizerOperation::setTrigThreshold(uint8_t channel, uint32_t value)
 {
+    if (channel >= NUM_CHANNELS) {
+        emit errorOccurred(QStringLiteral("Channel must be in 0..3"));
+        return false;
+    }
     if (value > 65535U) {
         emit errorOccurred(QStringLiteral("Trigger threshold must be in -1250..1250 mV!"));
         return false;
@@ -94,7 +115,7 @@ bool DigitizerOperation::setTrigThreshold(uint32_t value)
         emit errorOccurred(QStringLiteral("Stop acquisition and reconnect before changing trigger threshold"));
         return false;
     }
-    trigThreshold = value;
+    trigThresholds[channel] = value;
     return true;
 }
 
@@ -109,31 +130,46 @@ bool DigitizerOperation::setPostTrigSize(uint16_t newPostTrigSize = 50){
     return true;
 }
 
-bool DigitizerOperation::setGatePosition(uint16_t newGatePosition = 50){
-    /*************check*borders*first*************/
-    if (!newGatePosition) this->gatePosition = 1;
-    else if (newGatePosition == 100) this->gatePosition = 99;
-    /*********************************************/
-    else this->gatePosition = newGatePosition; //else set right gate position
-    if (this->gatePosition + this->gateWidth / 2 > 100)
-        this->gateWidth = (100 - this->gatePosition) * 2;
-    else if (this->gateWidth / 2 > this->gatePosition)
-        this->gateWidth = this->gatePosition * 2;
+bool DigitizerOperation::setGatePosition(uint8_t channel, uint16_t newGatePosition)
+{
+    if (channel >= NUM_CHANNELS)
+        return false;
+
+    uint16_t &position = gatePositions[channel];
+    uint16_t &width = gateWidths[channel];
+
+    // границы: позиция 1..99 %
+    position = std::clamp<uint16_t>(newGatePosition, 1, 99);
+
+    if (position + width / 2 > 100)
+        width = (100 - position) * 2;
+    else if (width / 2 > position)
+        width = position * 2;
     return true;
 }
 
-bool DigitizerOperation::setGateWidth(uint16_t newGateWidth){
-    if (this->gatePosition + newGateWidth / 2 > 100)
-        this->gateWidth = (100 - this->gatePosition) * 2;
-    else if (newGateWidth / 2 > this->gatePosition)
-        this->gateWidth = this->gatePosition * 2;
+bool DigitizerOperation::setGateWidth(uint8_t channel, uint16_t newGateWidth)
+{
+    if (channel >= NUM_CHANNELS)
+        return false;
+
+    const uint16_t position = gatePositions[channel];
+    uint16_t &width = gateWidths[channel];
+
+    if (position + newGateWidth / 2 > 100)
+        width = (100 - position) * 2;
+    else if (newGateWidth / 2 > position)
+        width = position * 2;
     else
-        this->gateWidth = newGateWidth;
+        width = newGateWidth;
     return true;
 }
 
-bool DigitizerOperation::setOffset(uint32_t newOffset){
-    this->offset = newOffset;
+bool DigitizerOperation::setOffset(uint8_t channel, uint32_t newOffset)
+{
+    if (channel >= NUM_CHANNELS)
+        return false;
+    offsets[channel] = newOffset;
     return true;
 }
 
@@ -201,12 +237,16 @@ bool DigitizerOperation::configureDigitizer()
             return false;
         }
 
-        for (unsigned channel = 0; channel < 32; ++channel) {
+        // DC offset и порог задаются отдельно для каждого включённого канала.
+        // После записи читаем значение обратно: оцифровщик может его округлить.
+        for (unsigned channel = 0; channel < NUM_CHANNELS; ++channel) {
             if ((chMask & (1U << channel)) == 0)
                 continue;
-            ret = CAEN_DGTZ_SetChannelDCOffset(handle[board], channel, offset);
-            ret = CAEN_DGTZ_GetChannelDCOffset(handle[board], channel, &offset);
-            qDebug() << "DC offset" << offset;
+
+            ret = CAEN_DGTZ_SetChannelDCOffset(handle[board], channel, offsets[channel]);
+            if (ret == CAEN_DGTZ_Success)
+                ret = CAEN_DGTZ_GetChannelDCOffset(handle[board], channel, &offsets[channel]);
+            qDebug() << "DC offset ch" << channel << offsets[channel];
             if (ret != CAEN_DGTZ_Success) {
                 emit errorOccurred(QStringLiteral("Cannot set DCOffset for channel %1: %2")
                                        .arg(channel).arg(errorCodeToString(ret)));
@@ -214,12 +254,14 @@ bool DigitizerOperation::configureDigitizer()
             }
         }
 
-        for (unsigned channel = 0; channel < 32; ++channel) {
+        for (unsigned channel = 0; channel < NUM_CHANNELS; ++channel) {
             if ((chMask & (1U << channel)) == 0)
                 continue;
-            ret = CAEN_DGTZ_SetChannelTriggerThreshold(handle[board], channel, trigThreshold);
-            ret = CAEN_DGTZ_GetChannelTriggerThreshold(handle[board], channel, &trigThreshold); //getting threshold
-            qDebug() << "Trigger threshold" << trigThreshold;
+
+            ret = CAEN_DGTZ_SetChannelTriggerThreshold(handle[board], channel, trigThresholds[channel]);
+            if (ret == CAEN_DGTZ_Success)
+                ret = CAEN_DGTZ_GetChannelTriggerThreshold(handle[board], channel, &trigThresholds[channel]);
+            qDebug() << "Trigger threshold ch" << channel << trigThresholds[channel];
             if (ret != CAEN_DGTZ_Success) {
                 emit errorOccurred(QStringLiteral("Cannot set threshold for channel %1: %2")
                                        .arg(channel).arg(errorCodeToString(ret)));
@@ -227,7 +269,14 @@ bool DigitizerOperation::configureDigitizer()
             }
         }
 
-        ret = CAEN_DGTZ_SetChannelSelfTrigger(handle[board], CAEN_DGTZ_TRGMODE_ACQ_ONLY, chMask); // enable self trigger
+        // Самотриггер включаем только на каналах из маски триггера,
+        // которые при этом реально записываются.
+        const uint32_t selfTriggerMask = static_cast<uint32_t>(trigChMask) & chMask;
+        if (selfTriggerMask == 0) {
+            emit errorOccurred(QStringLiteral("Trigger mask has no enabled channel"));
+            return false;
+        }
+        ret = CAEN_DGTZ_SetChannelSelfTrigger(handle[board], CAEN_DGTZ_TRGMODE_ACQ_ONLY, selfTriggerMask);
         if (ret != CAEN_DGTZ_Success) {
             emit errorOccurred(QStringLiteral("Cannot enable self trigger: %1").arg(errorCodeToString(ret)));
             return false;
@@ -415,7 +464,7 @@ void DigitizerOperation::acquisitionLoop()
                 if (ret != CAEN_DGTZ_Success || !decodedEvent)
                     continue;
 
-                for (quint16 channel = 0; channel < 32; ++channel) {
+                for (quint16 channel = 0; channel < NUM_CHANNELS; ++channel) {
                     if ((chMask & (1U << channel)) == 0)
                         continue;
                     sendWaveform(static_cast<quint16>(board), channel,

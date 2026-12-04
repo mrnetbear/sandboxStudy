@@ -13,6 +13,10 @@
 #include <QByteArray>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QSignalBlocker>
+#include <array>
 
 #include <unistd.h>
 
@@ -37,7 +41,9 @@ class MainWindow : public QMainWindow
 public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
-    bool loadConfig();
+    // Конфиг-файл (INI). Возвращают true при успехе.
+    bool loadConfig(const QString &path, bool silent = false);
+    bool saveConfig(const QString &path) const;
     bool sendParams(quint16 channel, uint16_t gateWidth, uint16_t gatePosition);
     bool sendChannelMask(int16_t newChannelMask);
     bool sendTriggerMask(int16_t newTriggerMask);
@@ -46,12 +52,15 @@ public:
     int16_t getSelectedTriggers() const;
 
 protected:
-
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void on_ButtonConnect_clicked();
 
-    void on_action_triggered();
+    // Пункты меню "Файл" подключаются явно в конструкторе (не через имена on_..._triggered)
+    void onOpenConfig();
+    void onSaveConfig();
+    void onSaveConfigAs();
 
     void on_action_ROOT_triggered();
 
@@ -104,18 +113,32 @@ private slots:
 private:
     Ui::MainWindow *ui;
     QString pathToVis = "/home/mrnetlex/Documents/Progs/C++/qt-projects/sandboxStudyAlternative/altvis/build/rootVis";
-    QString pathToConfig = "/home/mrnetlex/Documents/Progs/C++/qt-projects/sandboxStudyAlternative/config";
+    QString pathToVisConfig;   // необязательно: передаётся визуализатору как --config
+    QString pathToConfig;      // текущий конфиг приложения (по умолчанию в AppConfigLocation)
     DigitizerOperation digitizer;
+
+    QString settingsHost = QStringLiteral("127.0.0.1");
+    quint16 settingsPort = 46464;
+
+    static QString defaultConfigPath();
+
+    // Перевод между полями UI (мВ) и кодами оцифровщика для канала ch
+    int zeroLevel(uint8_t ch) const;
+    int uiOffset(uint8_t ch) const;
+    int uiThreshold(uint8_t ch) const;
+    uint8_t editChannel() const;
+    void refreshEditFields();   // показать значения выбранного канала в UI
 
     void initializeSettingsConnection();
     void flushSettingsPacket();
+    void sendAllParams();       // отправить гейты всех 4 каналов визуализатору
 
     QTcpSocket *settingsSocket = nullptr;
     QTimer *settingsReconnectTimer = nullptr;
     QTimer *settingsSendTimer = nullptr;
 
-    // Пока один выбранный канал: храним его последнее сообщение.
-    QByteArray latestSettingsPacket;
-    bool settingsDirty = false;
+    // Последний пакет настроек для каждого канала
+    std::array<QByteArray, NUM_CHANNELS> latestSettingsPackets;
+    std::array<bool, NUM_CHANNELS> settingsDirty{};
 };
 #endif // MAINWINDOW_H

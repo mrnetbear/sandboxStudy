@@ -1,141 +1,129 @@
 #include "rootcontrol.h"
-#include "waveformserver.h"
 #include "settingsserver.h"
+#include "visconfig.h"
+#include "waveformserver.h"
 
+#include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QTimer>
 
+#include <csignal>
 #include <iostream>
-#include <vector>
+
+namespace {
+volatile std::sig_atomic_t stopRequested = 0;
+void onSignal(int) { stopRequested = 1; }
+}
 
 int main(int argc, char *argv[])
 {
     QCoreApplication application(argc, argv);
+    // То же имя, что у DAQ-приложения: конфиги лежат в одной папке.
+    QCoreApplication::setApplicationName("sandboxStudy");
 
-    RootWidget rootWidget;
+    QCommandLineParser parser;
+    parser.setApplicationDescription("rootVis - waveform and charge spectrum viewer");
+    parser.addHelpOption();
+    QCommandLineOption configOption(
+        {"c", "config"}, "Path to the INI config file.", "file", VisConfig::defaultPath());
+    parser.addOption(configOption);
+    parser.process(application);
+
+    const QString configPath = parser.value(configOption);
+
+    VisConfig config;
+    if (config.load(configPath)) {
+        std::cout << "Config loaded: " << configPath.toStdString() << std::endl;
+    } else {
+        // Файла ещё нет - создаём его со значениями по умолчанию, чтобы его можно было править.
+        if (config.save(configPath))
+            std::cout << "Default config created: " << configPath.toStdString() << std::endl;
+        else
+            std::cerr << "Cannot write config: " << configPath.toStdString() << std::endl;
+    }
+
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+
+    RootWidget rootWidget(config);
     WaveformServer server;
+
     SettingsServer settingsServer(
-    [&rootWidget](const DigitizerProtocol::Params &params) {
-        const bool applied = rootWidget.applyGateSettings(
-            params.channel,
-            params.gateWidth,
-            params.gatePosition);
+        [&rootWidget](const DigitizerProtocol::Params &params) {
+            const bool applied = rootWidget.applyGateSettings(
+                params.channel, params.gateWidth, params.gatePosition);
 
-        if (!applied) {
-            std::cerr
-                << "Invalid gate settings: channel="
-                << params.channel
-                << ", width=" << params.gateWidth
-                << ", position=" << params.gatePosition
-                << std::endl;
+            if (!applied) {
+                std::cerr << "Invalid gate settings: channel=" << params.channel
+                          << ", width=" << params.gateWidth
+                          << ", position=" << params.gatePosition << std::endl;
+                return;
+            }
 
-            return;
-        }
+            std::cout << "Gate settings applied: channel=" << params.channel
+                      << ", width=" << params.gateWidth << "%"
+                      << ", position=" << params.gatePosition << "%" << std::endl;
+        });
 
-        std::cout
-            << "Gate settings applied: channel="
-            << params.channel
-            << ", width=" << params.gateWidth << "%"
-            << ", position=" << params.gatePosition << "%"
-            << std::endl;
-    });
+    if (!settingsServer.listen(config.network.settingsPort)) {
+        std::cerr << "Cannot listen on settings port " << config.network.settingsPort
+                  << ": " << settingsServer.errorString().toStdString() << std::endl;
+        return 1;
+    }
 
-if (!settingsServer.listen(46464)) {
-    std::cerr
-        << "Cannot listen on settings port 46464: "
-        << settingsServer.errorString().toStdString()
-        << std::endl;
-
-    return 1;
-}
-
-    quint16 selectedChannel = 0;
     bool displaysDirty = true;
 
+    // Принимаем осциллограммы всех четырёх каналов
     QObject::connect(
-        &server,
-        &WaveformServer::parametersReceived,
-        &application,
-        [&](const DigitizerProtocol::Params &params) {
-            const bool channelChanged =
-                selectedChannel != params.channel;
-
-            selectedChannel = params.channel;
-
-            if (channelChanged)
-                rootWidget.clearForChannelChange();
-
-            rootWidget.setGatePercent(
-                params.gatePosition,
-                params.gateWidth);
-
-            displaysDirty = true;
-
-            std::cout
-                << "Parameters: channel=" << params.channel
-                << ", position=" << params.gatePosition << "%"
-                << ", width=" << params.gateWidth << "%"
-                << std::endl;
-        });
-
-    QObject::connect(
-        &server,
-        &WaveformServer::waveformReceived,
-        &application,
+        &server, &WaveformServer::waveformReceived, &application,
         [&](const DigitizerProtocol::Event &event) {
-            if (event.channel != selectedChannel)
-                return;
-
-            std::vector<double> samples;
-            samples.reserve(
-                static_cast<size_t>(event.samples.size()));
-
-            for (quint16 sample : event.samples)
-                samples.push_back(static_cast<double>(sample));
-
             rootWidget.processWaveform(
-                samples,
-                event.timestamp,
-                event.board,
-                event.channel);
-
+                event.samples, event.timestamp, event.board, event.channel);
             displaysDirty = true;
         });
 
     QObject::connect(
-        &server,
-        &WaveformServer::protocolError,
-        &application,
+        &server, &WaveformServer::protocolError, &application,
         [](const QString &message) {
-            std::cerr
-                << "Protocol error: "
-                << message.toStdString()
-                << std::endl;
+            std::cerr << "Protocol error: " << message.toStdString() << std::endl;
         });
 
-    if (!server.listen()) {
-        std::cerr
-            << "Cannot listen on 127.0.0.1:45454"
-            << std::endl;
+    if (!server.listen(config.network.dataPort,
+                       QHostAddress(config.network.host))) {
+        std::cerr << "Cannot listen on " << config.network.host.toStdString()
+                  << ":" << config.network.dataPort << std::endl;
         return 1;
     }
 
     QTimer refreshTimer;
-
     QObject::connect(
-        &refreshTimer,
-        &QTimer::timeout,
-        &application,
+        &refreshTimer, &QTimer::timeout, &application,
         [&] {
+            if (stopRequested) {
+                application.quit();
+                return;
+            }
+
+            if (rootWidget.updateRates())
+                displaysDirty = true;
+
             if (displaysDirty) {
                 rootWidget.refreshDisplays();
                 displaysDirty = false;
             }
 
+            rootWidget.autosaveIfDue();
             rootWidget.processEvents();
         });
+    refreshTimer.start(config.display.refreshMs);
 
-    refreshTimer.start(50);
+    const int result = application.exec();
 
-    return application.exec();
+    // Сохраняем настройки (в т.ч. последние гейты, пришедшие от DAQ-приложения).
+    // Данные на диск запишет деструктор rootWidget.
+    if (!rootWidget.config().save(configPath))
+        std::cerr << "Cannot save config: " << configPath.toStdString() << std::endl;
+
+    return result;
 }

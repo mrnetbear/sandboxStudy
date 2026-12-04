@@ -8,10 +8,12 @@
 #include <QString>
 #include <QTcpSocket>
 #include <QHostAddress>
+#include <array>
 #include <atomic>
 #include <cstdint>
 
 #define MAXNB 1
+#define NUM_CHANNELS 4
 #define ZERO_TRESHOLD_STATE 605
 #define ZERO_DC_OFFSET 0x7FFF //512 mV
 #define DC_OFFSET_TO_VOLTAGE 64
@@ -34,12 +36,12 @@ public:
 
     bool setRecLength(uint32_t newRecLength);
     bool setChMask(uint32_t newChMask);
-    bool setTrigThreshold(uint32_t newTrigThreshold);
+    bool setTrigThreshold(uint8_t channel, uint32_t newTrigThreshold);
     void setVisualizationEndpoint(const QString &host, quint16 port);
     bool setPostTrigSize(uint16_t newPostTrigSize);
-    bool setGatePosition(uint16_t newGatePosition);
-    bool setGateWidth(uint16_t newGateWidth);
-    bool setOffset(uint32_t newOffset);
+    bool setGatePosition(uint8_t channel, uint16_t newGatePosition);
+    bool setGateWidth(uint8_t channel, uint16_t newGateWidth);
+    bool setOffset(uint8_t channel, uint32_t newOffset);
     bool setTrigChMask(uint16_t newTrigChMask);
 
     bool setSelectedEditChannel(uint8_t newSelectedChannel);
@@ -56,11 +58,11 @@ public:
     int getTotalEventsCount() const;
     uint32_t getRecLength() const;
     uint32_t getChMask() const;
-    uint32_t getTrigThreshold() const;
+    uint32_t getTrigThreshold(uint8_t channel) const;
     uint16_t getPostTrigSize() const;
-    uint16_t getGatePosition() const;
-    uint16_t getGateWidth() const;
-    uint32_t getOffset() const;
+    uint16_t getGatePosition(uint8_t channel) const;
+    uint16_t getGateWidth(uint8_t channel) const;
+    uint32_t getOffset(uint8_t channel) const;
     uint16_t getTrigChMask() const;
 
     uint8_t getSelectedEditChannel() const;
@@ -90,12 +92,15 @@ private:
 
     uint32_t recLength = 8192;
     uint32_t chMask = 0x01; //one bit per channel: 0x01 0x02 0x04 0x08
-    uint32_t trigThreshold = ZERO_TRESHOLD_STATE; //zero state
+    // Параметры по каналам (индекс = номер канала 0..3)
+    std::array<uint32_t, NUM_CHANNELS> trigThresholds{};
+    std::array<uint32_t, NUM_CHANNELS> offsets{};
+    std::array<uint16_t, NUM_CHANNELS> gateWidths{};
+    std::array<uint16_t, NUM_CHANNELS> gatePositions{};
     uint16_t postTrigSize = 50; //percentage of the post trigger size
-    uint32_t offset = ZERO_DC_OFFSET;
     uint16_t trigChMask = 0x01; //one bit per channel
 
-    uint8_t selectedEditChannel = 1;
+    uint8_t selectedEditChannel = 0; // 0..3
 
     char *buffer = nullptr;
     int handle[MAXNB]{};
@@ -109,8 +114,6 @@ private:
     QString lastErrorMessage;
 
     quint64 nextEventId = 0;
-    uint16_t gateWidth = 50;
-    uint16_t gatePosition = 50;
 
 public:
     QString visualizationHost = QStringLiteral("127.0.0.1");

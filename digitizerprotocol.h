@@ -1,8 +1,6 @@
 #ifndef DIGITIZERPROTOCOL_H
 #define DIGITIZERPROTOCOL_H
 
-#include "qimage.h"
-
 #include <QByteArray>
 #include <QIODevice>
 #include <QDataStream>
